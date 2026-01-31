@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>dropchat p2p</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #000; color: #fff; }
+        .soft-corner { border-radius: 28px; }
+        .glass { background: rgba(255, 255, 255, 0.03); backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,0.1); }
+        ::-webkit-scrollbar { width: 0px; }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen p-4 overflow-hidden">
+
+    <div id="lobby" class="text-center space-y-8 max-w-sm w-full">
+        <div class="space-y-2">
+            <h1 class="text-5xl font-bold tracking-tighter">dropchat</h1>
+            <p id="status" class="text-zinc-500 font-medium lowercase">initializing p2p...</p>
+        </div>
+        
+        <div id="qrcode-container" class="bg-white p-6 inline-block soft-corner mx-auto">
+            <div id="qrcode"></div>
+        </div>
+
+        <div class="flex justify-center gap-4 text-zinc-400">
+            <div id="peer-count" class="flex items-center gap-2 bg-zinc-900 px-4 py-2 soft-corner border border-zinc-800">
+                <div class="w-2 h-2 rounded-full bg-zinc-700" id="dot"></div>
+                <span class="text-sm font-bold uppercase tracking-widest" id="count-text">0/2 joined</span>
+            </div>
+        </div>
+    </div>
+
+    <div id="app" class="hidden w-full max-w-lg h-[90vh] flex flex-col glass soft-corner overflow-hidden shadow-2xl">
+        <div class="p-8 border-b border-zinc-800 flex justify-between items-center bg-black/20">
+            <div>
+                <h2 class="font-bold text-2xl tracking-tighter">room live</h2>
+                <p class="text-xs text-zinc-500 font-bold uppercase tracking-widest">encrypted p2p tunnel</p>
+            </div>
+            <i data-lucide="shield-check" class="text-white w-8 h-8"></i>
+        </div>
+
+        <div id="history" class="flex-1 overflow-y-auto p-6 space-y-6 flex flex-col">
+            </div>
+
+        <div class="p-6 bg-black/40 border-t border-zinc-800">
+            <label class="flex items-center justify-between w-full bg-white text-black p-5 soft-corner cursor-pointer hover:scale-[0.98] transition-transform active:scale-95">
+                <span class="font-bold text-lg tracking-tight">send a file</span>
+                <i data-lucide="arrow-up-right" class="w-6 h-6"></i>
+                <input type="file" id="fileInput" class="hidden">
+            </label>
+        </div>
+    </div>
+
+    <script>
+        lucide.createIcons();
+        const lobby = document.getElementById('lobby');
+        const app = document.getElementById('app');
+        const history = document.getElementById('history');
+        const statusText = document.getElementById('status');
+        const countText = document.getElementById('count-text');
+        const dot = document.getElementById('dot');
+        const fileInput = document.getElementById('fileInput');
+
+        let peer = new Peer();
+        let connections = [];
+        let myId = "";
+
+        // get id from url if joining
+        const urlParams = new URLSearchParams(window.location.search);
+        const joinId = urlParams.get('id');
+
+        peer.on('open', (id) => {
+            myId = id;
+            if (joinId) {
+                statusText.innerText = "connecting to peer...";
+                const conn = peer.connect(joinId);
+                setupConnection(conn);
+            } else {
+                statusText.innerText = "scan to start session";
+                const url = window.location.href + "?id=" + id;
+                new QRCode(document.getElementById("qrcode"), {
+                    text: url,
+                    width: 200,
+                    height: 200,
+                    colorDark : "#000000",
+                    colorLight : "#ffffff",
+                    correctLevel : QRCode.CorrectLevel.H
+                });
+            }
+        });
+
+        peer.on('connection', (conn) => {
+            setupConnection(conn);
+        });
+
+        function setupConnection(conn) {
+            connections.push(conn);
+            updatePeerCount();
+
+            conn.on('open', () => {
+                if (connections.length >= 1) { // 1 remote + 1 local = 2 ppl
+                    startApp();
+                }
+            });
+
+            conn.on('data', (data) => {
+                renderMessage(data, 'incoming');
+            });
+        }
+
+        function updatePeerCount() {
+            const total = connections.length + 1;
+            countText.innerText = `${total}/2 joined`;
+            if (total >= 2) {
+                dot.classList.remove('bg-zinc-700');
+                dot.classList.add('bg-green-500');
+            }
+        }
+
+        function startApp() {
+            lobby.classList.add('hidden');
+            app.classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        fileInput.onchange = (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            const reader = new FileReader();
+            reader.onload = () => {
+                const payload = {
+                    name: file.name,
+                    type: file.type,
+                    file: reader.result
+                };
+                
+                // send to all peers
+                connections.forEach(c => c.send(payload));
+                renderMessage(payload, 'outgoing');
+            };
+            reader.readAsArrayBuffer(file);
+        };
+
+        function renderMessage(data, type) {
+            const blob = new Blob([data.file], { type: data.type });
+            const url = URL.createObjectURL(blob);
+            const isOut = type === 'outgoing';
+
+            const div = document.createElement('div');
+            div.className = isOut ? "self-end max-w-[85%]" : "self-start max-w-[85%]";
+            
+            div.innerHTML = `
+                <div class="${isOut ? 'bg-white text-black' : 'bg-zinc-900 text-white border border-zinc-800'} p-5 soft-corner ${isOut ? 'rounded-br-none' : 'rounded-bl-none'}">
+                    <div class="flex items-center gap-3">
+                        <i data-lucide="file" class="w-5 h-5"></i>
+                        <span class="font-bold text-sm truncate max-w-[150px]">${data.name}</span>
+                    </div>
+                    <a href="${url}" download="${data.name}" class="mt-3 block text-[10px] font-black uppercase tracking-[0.2em] ${isOut ? 'opacity-40' : 'text-zinc-500'}">
+                        click to download
+                    </a>
+                </div>
+            `;
+            
+            history.appendChild(div);
+            lucide.createIcons();
+            history.scrollTop = history.scrollHeight;
+        }
+    </script>
+</body>
+</html>
